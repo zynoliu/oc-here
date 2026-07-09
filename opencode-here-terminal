@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PROFILE_NAME="${OPENCODE_TERMINAL_PROFILE:-OpenCode TUI}"
+PORT="${OPENCODE_PORT:-4096}"
+PROJECT_DIR="${1:-${PWD}}"
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
+ENTRY_SCRIPT="${OPENCODE_ENTRY_SCRIPT:-${SCRIPT_DIR}/opencode-profile-entry}"
+PROJECT="$(
+    basename "${PROJECT_DIR}" 2>/dev/null \
+        | tr '[:upper:]' '[:lower:]' \
+        | sed 's/[^a-z0-9_-]/-/g' \
+        | cut -c1-25
+)"
+if command -v cksum >/dev/null 2>&1; then
+    HASH="$(printf '%s' "${PROJECT_DIR}" | cksum | awk '{print $1}')"
+else
+    HASH="dev"
+fi
+SESSION="${OPENCODE_SESSION:-opencode-${PROJECT:-dev}-${HASH}}"
+TMUX_BIN="$(command -v tmux || true)"
+
+if [[ ! -d "${PROJECT_DIR}" ]]; then
+    echo "Error: not a directory: ${PROJECT_DIR}" >&2
+    exit 1
+fi
+
+if [[ ! -x "${ENTRY_SCRIPT}" ]]; then
+    echo "Error: entry script is not executable: ${ENTRY_SCRIPT}" >&2
+    exit 1
+fi
+
+if [[ -z "${TMUX_BIN}" ]]; then
+    echo "Error: tmux is not installed" >&2
+    exit 1
+fi
+
+osascript - "${PROJECT_DIR}" "${PROFILE_NAME}" "${ENTRY_SCRIPT}" "${PORT}" "${SESSION}" "${TMUX_BIN}" <<'APPLESCRIPT'
+on run argv
+    set projectDir to item 1 of argv
+    set profileName to item 2 of argv
+    set entryScript to item 3 of argv
+    set portValue to item 4 of argv
+    set sessionName to item 5 of argv
+    set tmuxBin to item 6 of argv
+
+    set closeCommand to "/usr/bin/osascript -e " & quoted form of "tell application \"Terminal\" to close front window" & " >/dev/null 2>&1"
+    set holdCommand to "printf '\\nOpenCode launcher exited with status %s. Press Enter to close...\\n' \"$opencode_exit_code\"; read _unused"
+    set commandText to "cd " & quoted form of projectDir & "; env OPENCODE_PORT=" & quoted form of portValue & " OPENCODE_SESSION=" & quoted form of sessionName & " " & quoted form of entryScript & "; opencode_exit_code=$?; if [ \"$opencode_exit_code\" -eq 0 ] || [ \"$opencode_exit_code\" -eq 130 ]; then " & closeCommand & "; exit \"$opencode_exit_code\"; fi; " & holdCommand
+
+    tell application "Terminal"
+        activate
+        set launchTab to do script ""
+        delay 0.1
+        try
+            set current settings of front window to settings set profileName
+        end try
+    end tell
+
+    delay 0.4
+    tell application "System Events"
+        tell process "Terminal"
+            set frontmost to true
+            try
+                set value of attribute "AXFullScreen" of window 1 to true
+            on error
+                try
+                    keystroke "f" using {control down, command down}
+                end try
+            end try
+        end tell
+    end tell
+
+    delay 0.8
+    tell application "Terminal"
+        activate
+        do script commandText in launchTab
+    end tell
+
+    delay 0.8
+    do shell script quoted form of tmuxBin & " refresh-client -S -t " & quoted form of sessionName & " >/dev/null 2>&1 || true"
+end run
+APPLESCRIPT
