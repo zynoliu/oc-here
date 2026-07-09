@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PORT="${OPENCODE_PORT:-${PORT:-4096}}"
+
+PROJECT="$(
+    basename "${PWD}" 2>/dev/null \
+        | tr '[:upper:]' '[:lower:]' \
+        | sed 's/[^a-z0-9_-]/-/g' \
+        | cut -c1-25
+)"
+
+if command -v cksum >/dev/null 2>&1; then
+    HASH="$(printf '%s' "${PWD}" | cksum | awk '{print $1}')"
+else
+    HASH="dev"
+fi
+
+SESSION="${OPENCODE_SESSION:-opencode-${PROJECT:-dev}-${HASH}}"
+
+if ! command -v tmux >/dev/null 2>&1; then
+    echo "Error: tmux is not installed"
+    exit 1
+fi
+
+if ! command -v opencode >/dev/null 2>&1; then
+    echo "Error: opencode is not installed or not in PATH"
+    exit 1
+fi
+
+if tmux has-session -t "${SESSION}" 2>/dev/null; then
+    exec tmux attach-session -t "${SESSION}"
+fi
+
+tmux new-session -d -s "${SESSION}" -c "${PWD}" \
+    "OPENCODE_PORT=${PORT} opencode --port ${PORT}"
+
+echo "Session ${SESSION} started on port ${PORT}; attaching..."
+exec tmux attach-session -t "${SESSION}"
